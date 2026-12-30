@@ -29,6 +29,7 @@ This repository was bootstrapped using the
     - [Metric Formats](#metric-formats)
     - [Event Types](#event-types)
     - [SDLC Events](#sdlc-events)
+  - [Security: Untrusted Input](#security-untrusted-input)
   - [Examples](#examples)
     - [Sending a Metric](#sending-a-metric)
     - [Sending an Event](#sending-an-event)
@@ -108,8 +109,12 @@ For Platform / Grail tenants, your `token` must be a Dynatrace Platform Token
 
 Optionally supplied Metric formats support the following:
 
-- `gauge`
-- `count`
+- `gauge` - `value` is a number or `min=1,max=3,sum=4,count=2`
+- `count` - `value` is `delta=<number>`, for example `delta=5`
+
+Without a format, `value` must be a plain number. The optional `timestamp` must
+be an integer in UTC milliseconds. Metrics with an invalid `value` or
+`timestamp` are not sent, and the workflow step is marked as failed.
 
 ### Event Types
 
@@ -136,6 +141,20 @@ Each SDLC event must include the `event.id` field. Any additional properties are
 forwarded as-is to the OpenPipeline.
 
 The `token` must have the `openpipeline.events_sdlc` scope.
+
+## Security: Untrusted Input
+
+GitHub replaces `${{ ... }}` expressions **before** this action parses the
+`metrics`, `events` and `sdlc-events` inputs as YAML. Text that others can
+control, such as branch names, pull request titles or commit messages, could
+therefore add or change entries, and the action cannot detect this. Wrap such
+values in `toJSON()`, without extra quotes, so that they always stay a single
+string:
+
+```yaml
+dimensions:
+  branch: ${{ toJSON(github.head_ref) }}
+```
 
 ## Examples
 

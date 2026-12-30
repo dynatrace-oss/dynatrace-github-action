@@ -10,6 +10,12 @@ import * as core from '@actions/core'
 import * as httpm from '@actions/http-client'
 
 const SUPPORTED_METRIC_FORMATS: string[] = ['gauge', 'count']
+const METRIC_FORMAT_FIELDS: Record<string, string[]> = {
+  gauge: ['min', 'max', 'sum', 'count'],
+  count: ['delta']
+}
+const NUMBER_PATTERN = /^[+-]?(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?$/i
+const TIMESTAMP_PATTERN = /^\d+$/
 const SUPPORTED_EVENT_TYPES: string[] = [
   'CUSTOM_INFO',
   'CUSTOM_ALERT',
@@ -89,7 +95,44 @@ export function safeKey(key: string): string {
 }
 
 export function safeValue(value: string): string {
-  return value.replace(/[\r\n]/g, '')
+  return value.replace(/[\r\n]/g, '').replace(/[\\"]/g, String.raw`\$&`)
+}
+
+// Inputs come from untyped YAML, so values may be numbers or strings at runtime.
+function safeMetricValue(metric: Metric): string {
+  const fields = String(metric.value)
+    .split(',')
+    .map(field => field.trim())
+
+  // a plain number is valid with or without a format
+  if (fields.length === 1 && NUMBER_PATTERN.test(fields[0])) return fields[0]
+
+  // otherwise only the 'name=number' fields of the given format are valid
+  const allowed = METRIC_FORMAT_FIELDS[metric.format ?? ''] ?? []
+  const valid = fields.every(field => {
+    const separator = field.indexOf('=')
+    return (
+      allowed.includes(field.slice(0, separator)) &&
+      NUMBER_PATTERN.test(field.slice(separator + 1))
+    )
+  })
+  if (!valid) {
+    throw new Error(
+      `Invalid 'value' for metric '${metric.metric}' - ${JSON.stringify(metric.value)}. Expected a number, or 'delta=<number>' for format 'count', or 'min=<number>,max=<number>,sum=<number>,count=<number>' for format 'gauge'.`
+    )
+  }
+
+  return fields.join(',')
+}
+
+function safeTimestamp(metric: Metric): string {
+  const timestamp = String(metric.timestamp).trim()
+  if (!TIMESTAMP_PATTERN.test(timestamp)) {
+    throw new Error(
+      `Invalid 'timestamp' for metric '${metric.metric}' - ${JSON.stringify(metric.timestamp)}. Expected UTC milliseconds as an integer.`
+    )
+  }
+  return timestamp
 }
 
 export function metric2line(metric: Metric): string {
@@ -108,16 +151,16 @@ export function metric2line(metric: Metric): string {
   // -- format
   if (metric.format) {
     if (SUPPORTED_METRIC_FORMATS.includes(metric.format)) {
-      line += ` ${metric.format},${metric.value}`
+      line += ` ${metric.format},${safeMetricValue(metric)}`
     } else {
       throw new Error(
         `Unsupported Metric format for '${metric.metric}' - ${metric.format}`
       )
     }
-  } else line += ` ${metric.value}`
+  } else line += ` ${safeMetricValue(metric)}`
 
   // -- timestamp
-  if (metric.timestamp) line += ` ${metric.timestamp}`
+  if (metric.timestamp) line += ` ${safeTimestamp(metric)}`
 
   return line
 }

@@ -9,6 +9,7 @@ Unless required by applicable law or agreed to in writing, software distributed 
 
 import * as core from '@actions/core'
 import * as httpm from '@actions/http-client'
+import * as yaml from 'js-yaml'
 import { Metric, Event, SdlcEvent } from '../src/dynatrace'
 import * as dt from '../src/dynatrace'
 
@@ -27,6 +28,70 @@ describe('dynatrace', () => {
   it('strips newlines from values', async () => {
     expect(dt.safeValue('line1\nline2\r')).toEqual('line1line2')
   })
+
+  it('escapes quotes and backslashes in values', async () => {
+    expect(dt.safeValue(String.raw`a"b\c`)).toEqual(String.raw`a\"b\\c`)
+  })
+
+  it('does not let a dimension value inject further dimensions', async () => {
+    const result = dt.metric2line({
+      metric: 'test.metric',
+      value: '1.0',
+      dimensions: { ref: 'x",github.actor="admin' }
+    })
+    expect(result).toEqual(
+      String.raw`test.metric,ref="x\",github.actor=\"admin" 1.0`
+    )
+  })
+
+  it.each([
+    ['1', undefined, '1'],
+    ['-1.5', undefined, '-1.5'],
+    ['1.5e-3', undefined, '1.5e-3'],
+    [' 1.0\n', undefined, '1.0'],
+    ['42', 'gauge', 'gauge,42'],
+    ['delta=5', 'count', 'count,delta=5'],
+    ['min=1, max=3,sum=4,count=2', 'gauge', 'gauge,min=1,max=3,sum=4,count=2']
+  ])('accepts metric value %j with format %s', (value, format, expected) => {
+    expect(dt.metric2line({ metric: 'm', value, format })).toEqual(
+      `m ${expected}`
+    )
+  })
+
+  it.each([
+    ['1.0\ninjected.metric gauge,9', undefined],
+    ['1.0 1700000000000', undefined],
+    ['delta=1\ninjected.metric 9', 'count'],
+    ['min=1', 'count'],
+    ['delta=5', undefined],
+    ['min=1,2', 'gauge'],
+    ['min=abc', 'gauge'],
+    ['NaN', undefined],
+    ['', undefined]
+  ])('rejects metric value %j with format %s', (value, format) => {
+    expect(() => dt.metric2line({ metric: 'm', value, format })).toThrow(
+      "Invalid 'value' for metric 'm'"
+    )
+  })
+
+  it('accepts numeric values and string timestamps parsed from YAML', () => {
+    const [metric] = yaml.load(
+      '- { metric: m, value: 5, timestamp: "1719368670000" }'
+    ) as Metric[]
+    expect(dt.metric2line(metric)).toEqual('m 5 1719368670000')
+  })
+
+  it.each(['"17\\ninjected.metric 9"', '1.5', '-1', '2024-01-01'])(
+    'rejects timestamp %s',
+    timestamp => {
+      const [metric] = yaml.load(
+        `- { metric: m, value: 5, timestamp: ${timestamp} }`
+      ) as Metric[]
+      expect(() => dt.metric2line(metric)).toThrow(
+        "Invalid 'timestamp' for metric 'm'"
+      )
+    }
+  )
 
   it('converts a Metric to line protocol', async () => {
     const metric: Metric = {
@@ -68,6 +133,26 @@ describe('dynatrace', () => {
     expect(result).toThrow(Error)
     expect(result).toThrow(
       "Unsupported Metric format for 'bad.metric' - bad-format"
+    )
+  })
+
+  it('sends only valid metrics and fails the step for invalid ones', async () => {
+    const post = jest.fn().mockResolvedValue({
+      message: { statusCode: 202 },
+      readBody: async () => ''
+    })
+    jest
+      .mocked(httpm.HttpClient)
+      .mockImplementationOnce(() => ({ post }) as unknown as httpm.HttpClient)
+
+    await dt.sendMetrics('https://example.com', 'token', [
+      { metric: 'bad.metric', value: '1\ninjected.metric 9' },
+      { metric: 'good.metric', value: '1' }
+    ])
+
+    expect(post).toHaveBeenCalledWith(expect.any(String), 'good.metric 1')
+    expect(core.setFailed).toHaveBeenCalledWith(
+      expect.stringContaining("Invalid 'value' for metric 'bad.metric'")
     )
   })
 
